@@ -60,7 +60,7 @@ class TextClassifier(nn.Module):
         self.threshold = threshold
         self.linear = nn.Linear(len(ALPHABET), len(FIELDS))
 
-    
+    # модель подсчитывает, сколько раз каждый символ встречается в строке
     def forward(self, texts):
         counts = torch.zeros(len(texts), len(ALPHABET))
         for row, text in enumerate(texts):
@@ -69,12 +69,15 @@ class TextClassifier(nn.Module):
         return self.linear(counts.to(self.linear.weight.device))
 
     def predict(self, texts):
+        # softmax(dim=1) преобразует шесть логитов в вероятности
         confidence, labels = self(texts).softmax(dim=1).max(dim=1)
         results = []
         for text, score, label in zip(texts, confidence.tolist(), labels.tolist()):
+            # Для сохранения соответствия между индексами текстов и предсказанных классов
             if not text.strip():
                 results.append("other")
                 continue
+            # Проверка на рег выражения
             field = contact_type(text)
             if field is None:
                 field = FIELDS[label] if score >= self.threshold else "other"
@@ -83,28 +86,35 @@ class TextClassifier(nn.Module):
 
 
 def load_ocr(weights, threshold=DEFAULT_THRESHOLD):
+    # загрузка весов в оперативку
     state = torch.load(weights, map_location="cpu", weights_only=True)
+
+    # определяет количество символов в алфавите по размеру выходного слоя - blank
     size = state["reader"]["output.bias"].numel() - 1
     alphabet = state.get("alphabet", ALPHABET[:size])
     if alphabet not in (BASE_ALPHABET, ALPHABET):
         raise ValueError("Несовместимый алфавит OCR")
     reader = CRNN(alphabet)
     classifier = TextClassifier(threshold)
-    # Старые классификаторы игнорируют добавленные знаки препинания.
     linear = state["classifier"]["linear.weight"]
+
+    # доп 0 если веса старого классиф без добавл новых симвл
     if linear.size(1) == len(BASE_ALPHABET):
         state["classifier"]["linear.weight"] = nn.functional.pad(linear, (0, len(ALPHABET) - len(BASE_ALPHABET)))
-    # В старой семиклассовой модели последний выход отвечал за other.
+    # В старой семиклассовой модели последний выход отвечал за other
     if state["classifier"]["linear.weight"].size(0) == len(FIELDS) + 1:
         for key in ("linear.weight", "linear.bias"):
             state["classifier"][key] = state["classifier"][key][:-1]
+    # загрузка парметров
     reader.load_state_dict(state["reader"])
     classifier.load_state_dict(state["classifier"])
     return reader.eval(), classifier.eval()
 
-
+# Список распознанных строк
 def read_lines(reader, image, polygons):
+    # строки в тензоры
     lines = [torch.from_numpy(crop_line(image, box, padding=0.02)) for box in polygons]
+    # объединяет строки в один батч [N, 1, 32, 384], предсказение и передачав СТС-декод
     return decode(reader(torch.stack(lines)))
 
 

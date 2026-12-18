@@ -17,7 +17,7 @@ else:
 
 
 def ctc_loss(logits, texts):
-    # CTC сам сопоставляет символы с шагами LSTM. Рамки отдельных букв не нужны.
+    # CTC сам сопоставляет символы с шагами LSTM. Рамки отдельных букв не нужны
     targets = [CHAR_ID[char] for text in texts for char in text]
     target_lengths = [len(text) for text in texts]
     steps = logits.size(0)
