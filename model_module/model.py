@@ -2,7 +2,6 @@ import torch
 import torch.nn as nn
 from torchvision import models
 
-from dataset import get_loaders
 
 class CardModel(nn.Module):
     def __init__(self):
@@ -28,6 +27,7 @@ class CardModel(nn.Module):
     
 
 if __name__ == "__main__":
+    from dataset import get_loaders
     model = CardModel() 
 
     train_loader, val_loader, test_loader  = get_loaders(8,42)

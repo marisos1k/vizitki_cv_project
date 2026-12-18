@@ -9,8 +9,12 @@ import torch
 from PIL import Image, ImageOps
 from torchvision import transforms
 
-from dataset import get_loaders
-from model import CardModel
+if __package__:
+    from .dataset import get_loaders
+    from .model import CardModel
+else:
+    from dataset import get_loaders
+    from model import CardModel
 
 ROOT = Path(__file__).resolve().parent
 WEIGHTS = ROOT / "runs" / "20261214_124244" / "best_model.pth"
@@ -40,12 +44,16 @@ def predict(model, image):
     return points * np.float32(image.size)
 
 
-def straighten(image, points):
+def card_matrix(points, width, height):
     if not cv.isContourConvex(points) or cv.contourArea(points, oriented=True) < 1:
         raise ValueError("Углы не образуют корректный четырёхугольник")
-    width, height = 1260, 756
     dst = np.float32([[0, 0], [width-1, 0], [width-1, height-1], [0, height-1]])
-    matrix = cv.getPerspectiveTransform(points, dst)
+    return cv.getPerspectiveTransform(points, dst)
+
+
+def straighten(image, points):
+    width, height = 1260, 756
+    matrix = card_matrix(points, width, height)
     result = cv.warpPerspective(np.asarray(image), matrix, (width, height),
                                 flags=cv.INTER_CUBIC, borderMode=cv.BORDER_REPLICATE)
     return Image.fromarray(result)
