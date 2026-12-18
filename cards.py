@@ -50,8 +50,7 @@ FONTS = [('arial','arialbd'), ('georgia','georgiab'), ('calibri','calibrib'),
          ('trebuc','trebucbd'), ('verdana','verdanab'), ('segoeui','segoeuib'),
          ('tahoma','tahomabd')]
 
-def contact(r):
-   names = [
+NAMES = [
     ('Анна', 'Белова'), ('Илья', 'Соколов'), ('Дарья', 'Орлова'),
     ('Роман', 'Левин'), ('Кира', 'Волкова'), ('Марк', 'Фомин'),
     ('Ольга', 'Власова'), ('Тимур', 'Морозов'), ('Вера', 'Романова'),
@@ -86,8 +85,8 @@ def contact(r):
     ('Игнат', 'Поздняков'), ('Аделина', 'Бирюкова'), ('Захар', 'Устинов'),
     ('Эмилия', 'Горшкова'), ('Тихон', 'Данилов'), ('Яна', 'Леонова'),
     ('Родион', 'Веретенников')]
-   
-   brands = [
+
+BRANDS = [
     ('Контур', 'kontur'), ('Форма', 'forma'), ('Север', 'sever'),
     ('Орбита', 'orbita'), ('Линия', 'line'), ('Маяк', 'mayak'),
     ('Параллель', 'parallel'), ('Искра', 'iskra'), ('Пик', 'peak'),
@@ -123,10 +122,8 @@ def contact(r):
     ('Бирюза', 'biryuza'), ('Малахит', 'malahit'), ('Оникс', 'oniks'),
     ('Агат', 'agat'), ('Хризолит', 'hrizolit'), ('Турмалин', 'turmalin'),
     ('Циркон', 'cirkon')]
-   
-   company, slug = r.choice(brands)
-   first, last = r.choice(names)
-   job = r.choice([
+
+JOBS = [
     'Архитектор', 'Дизайнер', 'Директор', 'Аналитик', 'Фотограф',
     'Менеджер проектов', 'Инженер', 'Редактор', 'Арт-директор',
     'Маркетолог', 'Продуктовый менеджер', 'Разработчик',
@@ -155,11 +152,55 @@ def contact(r):
     'Режиссёр', 'Сценарист', 'Оператор', 'Звукорежиссёр',
     'Видеомонтажёр', 'Аниматор', 'Художник', 'Скульптор',
     'Куратор', 'Галерист', 'Искусствовед', 'Переводчик',
-    'Преподаватель', 'Методист', 'Наставник'])
-   n = r.randint(1000000,9999999)
-   return dict(company=r.choice([company,company.upper()]), name=first+' '+last,
-                position=job, phone=f'+7 (000) {n//10000} {n//100%100:02} {n%100:02}',
-                email=f'info{n%100}@{slug}.example', website=f'www.{slug}.example')
+    'Преподаватель', 'Методист', 'Наставник']
+
+# Названия и должности из одной сферы деятельности.
+SECTORS = [
+    ('Студия', 'studio', ['Дизайнер', 'Арт-директор', 'Фотограф']),
+    ('Бюро', 'buro', ['Архитектор', 'Инженер', 'Дизайнер интерьера']),
+    ('Клиника', 'med', ['Стоматолог', 'Главный врач', 'Администратор']),
+    ('Типография', 'print', ['Дизайнер', 'Технолог', 'Менеджер по печати']),
+    ('Агентство', 'agency', ['Риелтор', 'Брокер', 'Менеджер по продажам']),
+    ('Салон', 'salon', ['Стилист', 'Визажист', 'Парикмахер']),
+    ('Центр', 'center', ['Психолог', 'Методист', 'Преподаватель']),
+    ('Автосервис', 'auto', ['Механик', 'Мастер-приёмщик', 'Директор']),
+]
+CITIES = ['Москва', 'Самара', 'Казань', 'Екатеринбург', 'Пермь', 'Омск', 'Тюмень', 'Уфа']
+STREETS = ['ул. Мира', 'ул. Садовая', 'ул. Ленина', 'ул. Лесная', 'пр. Победы']
+
+def latin(text):
+    letters = 'абвгдеёжзийклмнопрстуфхцчшщъыьэюя'
+    codes = 'a b v g d e e zh z i y k l m n o p r s t u f kh ts ch sh sch - y - e yu ya'
+    return text.lower().translate(str.maketrans(dict(zip(letters,codes.split())))).replace('-','')
+
+def contact(r):
+    # В нашем списке женские фамилии оканчиваются на «а».
+    first, original = r.choice(NAMES)
+    female = original.endswith('а')
+    last = r.choice([s for _,s in NAMES if s.endswith('а') == female])
+    middle = r.choice(['Сергеев','Павлов','Иванов','Андреев','Олегов','Романов','Игорев'])
+    middle += 'на' if female else 'ич'
+    name = r.choices([f'{first} {last}', f'{last} {first}', f'{last} {first} {middle}',
+                      f'{last} {first[0]}. {middle[0]}.'], weights=[5,2,2,1])[0]
+
+    brand, slug = r.choice(BRANDS)
+    if r.random() < .5:
+        sector, suffix, jobs = r.choice(SECTORS)
+        company = f'{sector} «{brand}»'
+        slug += '-' + suffix
+        job = r.choice(jobs)
+    else:
+        company = r.choice([brand, brand.upper(), f'ООО «{brand}»', f'{brand} Групп'])
+        job = r.choice(JOBS)
+
+    n = r.randint(1000000, 9999999)
+    phone = f'+7 (000) {n//10000} {n//100%100:02} {n%100:02}'
+    domain = slug + r.choice(['.ru','.ru','.com','.pro','.org'])
+    user = r.choice([latin(last), latin(first)[0]+'.'+latin(last), 'info', 'office', 'hello', 'sales'])
+    data = dict(company=company, name=name, position=job, phone=phone, email=user+'@'+domain)
+    if r.random() < .24:
+        data['address'] = f'{r.choice(CITIES)}, {r.choice(STREETS)}, {r.randint(1,99)}'
+    return data
 
 def decorate(d, k, accent, ink, bg, r):
     # Рисуем только в свободных зонах шаблона.
@@ -271,16 +312,16 @@ def make_card(k,r):
     regular,bold = r.choice(FONTS)
     brand = r.choice(FONTS)[1]
     fields = {}
-    contacts = ['phone','email','website']
+    contacts = [key for key in ('phone','email','address') if key in data]
     r.shuffle(contacts)
     groups = [['company'],['name','position'],contacts]
     for block, keys in zip(LAYOUTS[k-1],groups):
         x,y,w,align = block
-        if len(keys)==3 and k in (1,2,5,6,8,11,12,14,15,16,17,20,22,23,24):
+        if keys is contacts and k in (1,2,5,6,8,11,12,14,15,16,17,20,22,23,24):
             align = r.choice(['l','c','r'])
         x += r.randint(-9,9)
         y += r.randint(-11,11)
-        gap = r.randint(62,70) if len(keys)==3 else 78
+        gap = r.randint(62,70) if keys is contacts else 78
         for j,key in enumerate(keys):
             text = data[key]
             face,size = regular,r.randint(38,46)
@@ -288,6 +329,10 @@ def make_card(k,r):
                 face,size = brand,r.randint(64,85)
             if key=='name':
                 face,size = bold,r.randint(66,86)
+            if key=='position':
+                size = r.randint(35,42)
+            # Ускоряем подбор кегля для длинных строк.
+            size = min(size, int(size*w/font(face,size).getlength(text)))
             while font(face,size).getlength(text)>w:
                 size -= 2
             f = font(face,size)
@@ -301,6 +346,8 @@ def make_card(k,r):
     return img,dict(template=k,fields=fields)
 
 def generate(count,seed,out):
+    if out.exists() and any(out.glob('card_*')):
+        raise FileExistsError('Здесь уже есть карточки. Укажи новую папку через --out.')
     out.mkdir(parents=True,exist_ok=True)
     r = random.Random(seed)
     for i in range(count):
