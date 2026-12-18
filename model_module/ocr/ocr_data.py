@@ -9,12 +9,13 @@ import numpy as np
 PHOTOS = Path(__file__).resolve().parents[2] / "photos"
 FIELDS = ("company", "name", "position", "email", "website", "phone")
 RUSSIAN = "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"
-ALPHABET = RUSSIAN + RUSSIAN.upper() + string.ascii_letters + string.digits + " ()+-./@"
+BASE_ALPHABET = RUSSIAN + RUSSIAN.upper() + string.ascii_letters + string.digits + " ()+-./@"
+ALPHABET = BASE_ALPHABET + '«»,"'
 # индекс 0 зарезервирован для пустого символа CTC
 CHAR_ID = {char: i for i, char in enumerate(ALPHABET, start=1)}
 
 
-def crop_line(image, polygon):
+def crop_line(image, polygon, padding=0.0):
     """Выпрямляем строку с фотографии и дополняем её справа до 384 пикселей"""
     points = np.float32(polygon)
 
@@ -23,6 +24,14 @@ def crop_line(image, polygon):
     height = np.linalg.norm(points[3] - points[0])
     if width < 1 or height < 1:
         raise ValueError(f"Слишком маленькая область текста: {polygon}")
+
+    # Расширяем вдоль строки с учётом наклона и высоты букв.
+    if padding:
+        margin = padding * height / width
+        top = (points[1] - points[0]) * margin
+        bottom = (points[2] - points[3]) * margin
+        points = points + np.array([-top, top, bottom, -bottom])
+        width += 2 * padding * height
 
     # Перспективное преобразование
     right = min(381, 2 + round(27 * width / height))

@@ -8,18 +8,18 @@ from torch import nn
 
 if __package__:
     from .contacts import contact_type
-    from .ocr_data import ALPHABET, CHAR_ID, FIELDS, crop_line
+    from .ocr_data import ALPHABET, BASE_ALPHABET, CHAR_ID, FIELDS, crop_line
 else:
     from contacts import contact_type
-    from ocr_data import ALPHABET, CHAR_ID, FIELDS, crop_line
+    from ocr_data import ALPHABET, BASE_ALPHABET, CHAR_ID, FIELDS, crop_line
 
 
-WEIGHTS = Path(__file__).resolve().parents[1] / "runs" / "ocr2.pth"
+WEIGHTS = Path(__file__).resolve().parents[1] / "runs" / "ocr3.pth"
 DEFAULT_THRESHOLD = 0.6
 
 
 class CRNN(nn.Module):
-    def __init__(self):
+    def __init__(self, alphabet=ALPHABET):
         super().__init__()
         self.cnn = nn.Sequential(
             nn.Conv2d(1, 16, 3, padding=1),
@@ -30,19 +30,20 @@ class CRNN(nn.Module):
             nn.MaxPool2d(2),
         )
         self.rnn = nn.LSTM(32 * 8, 64, bidirectional=True)
-        self.output = nn.Linear(128, len(ALPHABET) + 1)
+        self.output = nn.Linear(128, len(alphabet) + 1)
 
     def forward(self, images):
         features = self.cnn(images)  # [батч, 32 канала, высота 8, ширина 96]
-        # Каждый столбец карты признаков становится шагом LSTM.
+        # каждый столбец карты признаков становится шагом LSTM перед этим преобрзауем в офрмат
         columns = features.flatten(1, 2).permute(2, 0, 1)
         sequence, _ = self.rnn(columns)
         return self.output(sequence)  # [96 шагов, батч, символы + blank]
 
 
 def decode(logits):
-    """CTC: сначала склеиваем повторы, потом убираем blank."""
+    """CTC: сначала склеиваем повторы, потом убираем blank"""
     texts = []
+    #          индекс символа с максимальным логитом
     for row in logits.argmax(dim=2).T.cpu():
         ids = torch.unique_consecutive(row).tolist()
         texts.append("".join(ALPHABET[i - 1] for i in ids if i != 0))
@@ -50,7 +51,7 @@ def decode(logits):
 
 
 class TextClassifier(nn.Module):
-    """Линейный классификатор по количеству вхождений каждого символа."""
+    """Линейный классификатор по количеству вхождений каждого символа"""
 
     def __init__(self, threshold=DEFAULT_THRESHOLD):
         super().__init__()
@@ -59,6 +60,7 @@ class TextClassifier(nn.Module):
         self.threshold = threshold
         self.linear = nn.Linear(len(ALPHABET), len(FIELDS))
 
+    
     def forward(self, texts):
         counts = torch.zeros(len(texts), len(ALPHABET))
         for row, text in enumerate(texts):
@@ -80,6 +82,32 @@ class TextClassifier(nn.Module):
         return results
 
 
+def load_ocr(weights, threshold=DEFAULT_THRESHOLD):
+    state = torch.load(weights, map_location="cpu", weights_only=True)
+    size = state["reader"]["output.bias"].numel() - 1
+    alphabet = state.get("alphabet", ALPHABET[:size])
+    if alphabet not in (BASE_ALPHABET, ALPHABET):
+        raise ValueError("Несовместимый алфавит OCR")
+    reader = CRNN(alphabet)
+    classifier = TextClassifier(threshold)
+    # Старые классификаторы игнорируют добавленные знаки препинания.
+    linear = state["classifier"]["linear.weight"]
+    if linear.size(1) == len(BASE_ALPHABET):
+        state["classifier"]["linear.weight"] = nn.functional.pad(linear, (0, len(ALPHABET) - len(BASE_ALPHABET)))
+    # В старой семиклассовой модели последний выход отвечал за other.
+    if state["classifier"]["linear.weight"].size(0) == len(FIELDS) + 1:
+        for key in ("linear.weight", "linear.bias"):
+            state["classifier"][key] = state["classifier"][key][:-1]
+    reader.load_state_dict(state["reader"])
+    classifier.load_state_dict(state["classifier"])
+    return reader.eval(), classifier.eval()
+
+
+def read_lines(reader, image, polygons):
+    lines = [torch.from_numpy(crop_line(image, box, padding=0.02)) for box in polygons]
+    return decode(reader(torch.stack(lines)))
+
+
 @torch.no_grad()
 def recognize_card(photo, weights=WEIGHTS, threshold=DEFAULT_THRESHOLD):
     if not __package__:
@@ -87,24 +115,12 @@ def recognize_card(photo, weights=WEIGHTS, threshold=DEFAULT_THRESHOLD):
         sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from model_module.line_detection.unet import detect_lines
 
-    state = torch.load(weights, map_location="cpu", weights_only=True)
-    reader = CRNN()
-    classifier = TextClassifier(threshold)
-    # В старой семиклассовой модели последний выход отвечал за other.
-    if state["classifier"]["linear.weight"].size(0) == len(FIELDS) + 1:
-        for key in ("linear.weight", "linear.bias"):
-            state["classifier"][key] = state["classifier"][key][:-1]
-    reader.load_state_dict(state["reader"])
-    classifier.load_state_dict(state["classifier"])
-    reader.eval()
-    classifier.eval()
+    reader, classifier = load_ocr(weights, threshold)
 
     image, polygons = detect_lines(photo)
-    lines = [crop_line(image, polygon) for polygon in polygons]
-    if not lines:
+    if not polygons:
         return []
-    images = torch.stack([torch.from_numpy(line) for line in lines])
-    texts = decode(reader(images))
+    texts = read_lines(reader, image, polygons)
     return list(zip(classifier.predict(texts), texts))
 
 

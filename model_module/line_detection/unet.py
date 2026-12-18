@@ -21,7 +21,7 @@ else:
     from predict import card_matrix, load_model, predict
 
 SIZE = (640, 384)  # ширина, высота
-WEIGHTS = ROOT / "runs" / "unet.pth"
+WEIGHTS = ROOT / "runs" / "unet2.pth"
 
 
 def block(inputs, outputs):
@@ -61,8 +61,9 @@ def card_tensor(image, matrix):
 
 
 class MaskDataset(Dataset):
-    def __init__(self, photos):
+    def __init__(self, photos, predicted_corners=None):
         self.photos = photos
+        self.predicted_corners = predicted_corners or {}
 
     def __len__(self):
         return len(self.photos)
@@ -70,7 +71,8 @@ class MaskDataset(Dataset):
     def __getitem__(self, index):
         path = self.photos[index]
         data = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
-        matrix = card_matrix(np.float32(data["corners"]), *SIZE)
+        corners = self.predicted_corners.get(path, data["corners"])
+        matrix = card_matrix(np.float32(corners), *SIZE)
         with Image.open(path) as image:
             card = card_tensor(image.convert("RGB"), matrix)
 
@@ -105,19 +107,39 @@ def validate(model, loader, device):
     return total / len(loader.dataset)
 
 
-def train(photos, epochs, batch_size, device):
+def prepare_datasets(paths):
+    paths = sorted(paths)
+    random.Random(42).shuffle(paths)
+    split = int(len(paths) * 0.9)
+    predicted_count = round(split * 0.8)
+    # Один проход ResNet до обучения. На валидации используем только её предсказания.
+    model = load_model(ROOT / "best_model.pth")
+    corners = {}
+    for path in paths[:predicted_count] + paths[split:]:
+        with Image.open(path) as image:
+            corners[path] = predict(model, image.convert("RGB"))
+    print(f"Обучение: ResNet {predicted_count}, JSON {split - predicted_count}. "
+          f"Валидация: ResNet {len(paths) - split}", flush=True)
+    return MaskDataset(paths[:split], corners), MaskDataset(paths[split:], corners)
+
+
+def train(photos, epochs, batch_size, device, initial=None, output=WEIGHTS):
     paths = sorted(photos.glob("*.jpg"))
     if len(paths) < 2 or epochs < 1 or batch_size < 1:
         raise ValueError("Нужны хотя бы два JPG, epochs >= 1 и batch-size >= 1")
-    random.Random(42).shuffle(paths)
-    split = int(len(paths) * 0.9)
-    train_loader = DataLoader(MaskDataset(paths[:split]), batch_size, shuffle=True)
-    val_loader = DataLoader(MaskDataset(paths[split:]), batch_size)
-    model = UNet().to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
+    train_data, val_data = prepare_datasets(paths)
+    train_loader = DataLoader(train_data, batch_size, shuffle=True)
+    val_loader = DataLoader(val_data, batch_size)
+    model = UNet()
+    if initial is not None:
+        model.load_state_dict(torch.load(initial, map_location="cpu", weights_only=True))
+    model.to(device)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.00015 if initial else 0.001)
     best = -1
-    WEIGHTS.parent.mkdir(parents=True, exist_ok=True)
-    print(f"Устройство {device} | Обучение {split} | Валидация {len(paths) - split}", flush=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if initial is not None:
+        print(f"Исходный val_dice {validate(model, val_loader, device):.5f}", flush=True)
+    print(f"Устройство {device}", flush=True)
     for epoch in range(1, epochs + 1):
         model.train()
         total = 0
@@ -132,11 +154,11 @@ def train(photos, epochs, batch_size, device):
             if step == 1 or step % 100 == 0:
                 print(f"Эпоха {epoch} | Батч {step}/{len(train_loader)} | loss {loss.item():.4f}", flush=True)
         score = validate(model, val_loader, device)
-        print(f"Эпоха {epoch} | train_loss {total / split:.4f} | val_dice {score:.4f}", flush=True)
+        print(f"Эпоха {epoch} | train_loss {total / len(train_data):.4f} | val_dice {score:.4f}", flush=True)
         if score > best:
-            with NamedTemporaryFile(dir=WEIGHTS.parent, delete=False) as file:
+            with NamedTemporaryFile(dir=output.parent, delete=False) as file:
                 torch.save({key: value.cpu() for key, value in model.state_dict().items()}, file)
-            Path(file.name).replace(WEIGHTS)
+            Path(file.name).replace(output)
             best = score
 
 
@@ -182,6 +204,10 @@ def predict_mask(photo, weights=WEIGHTS, threshold=0.5, aligned=False,
 
 def detect_lines(photo, aligned=False, *, model=None, corner_model=None):
     image, matrix, mask = segment_card(photo, aligned=aligned, model=model, corner_model=corner_model)
+    return np.asarray(image.convert("L")), line_polygons(matrix, mask)
+
+
+def line_polygons(matrix, mask):
     contours, _ = cv.findContours(mask, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
     boxes = sorted(map(cv.boundingRect, contours), key=lambda box: (box[1], box[0]))
     inverse = np.linalg.inv(matrix)
@@ -193,7 +219,7 @@ def detect_lines(photo, aligned=False, *, model=None, corner_model=None):
         right, bottom = x + w - 1, y + h - 1
         rect = np.float32([[[x, y], [right, y], [right, bottom], [x, bottom]]])
         polygons.append(cv.perspectiveTransform(rect, inverse)[0])
-    return np.asarray(image.convert("L")), polygons
+    return polygons
 
 
 if __name__ == "__main__":
@@ -204,6 +230,8 @@ if __name__ == "__main__":
     training.add_argument("--epochs", type=int, default=20)
     training.add_argument("--batch-size", type=int, default=4)
     training.add_argument("--directml", type=int, metavar="INDEX", help="Номер видеокарты DirectML")
+    training.add_argument("--initial", type=Path, help="Начальные веса U-Net")
+    training.add_argument("--output", type=Path, default=WEIGHTS)
     inference = commands.add_parser("predict")
     inference.add_argument("photo", type=Path)
     inference.add_argument("--weights", type=Path, default=WEIGHTS)
@@ -220,7 +248,7 @@ if __name__ == "__main__":
             print(torch_directml.device_name(args.directml), flush=True)
         else:
             device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        train(args.photos, args.epochs, args.batch_size, device)
+        train(args.photos, args.epochs, args.batch_size, device, args.initial, args.output)
     else:
         out = args.out or args.photo.with_name(args.photo.stem + "_mask.png")
         if out.suffix.lower() != ".png" or out.resolve() == args.photo.resolve():
